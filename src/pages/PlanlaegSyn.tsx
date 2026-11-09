@@ -87,7 +87,14 @@ export default function PlanlaegSyn() {
   const [scheduledTimes, setScheduledTimes] = useState<Map<number, { start: string; end: string }>>(new Map());
   
   // Track which inspection IDs have been manually edited (to protect from VRP auto-overwrite)
-  const [manualTimeOverrides, setManualTimeOverrides] = useState<Set<number>>(new Set());
+  const [manualTimeOverrides, setManualTimeOverridesState] = useState<Set<number>>(new Set());
+  // Ref mirrors overrides synchronously so auto-time callbacks never read a stale set
+  const manualTimeOverridesRef = useRef<Set<number>>(new Set());
+  const setManualTimeOverrides = useCallback((update: Set<number> | ((prev: Set<number>) => Set<number>)) => {
+    const next = typeof update === "function" ? update(manualTimeOverridesRef.current) : update;
+    manualTimeOverridesRef.current = next;
+    setManualTimeOverridesState(next);
+  }, []);
 
   useEffect(() => {
     setNewAssignments(new Map());
@@ -151,8 +158,8 @@ export default function PlanlaegSyn() {
   // Handler for auto-applied times (from VRP) - skips items that have been manually edited
   // forceIds: IDs that should bypass the manualTimeOverrides guard (e.g. after reorder clear)
   const handleAutoScheduledTimes = useCallback((newTimes: Map<number, { start: string; end: string }>, forceIds?: number[]) => {
-    setScheduledTimes((prev) => applyAutomaticPlanningTimes(prev, newTimes, manualTimeOverrides, forceIds));
-  }, [manualTimeOverrides]);
+    setScheduledTimes((prev) => applyAutomaticPlanningTimes(prev, newTimes, manualTimeOverridesRef.current, forceIds));
+  }, []);
 
   // Handler for clearing manual overrides (used by reset order)
   const handleClearManualOverrides = useCallback((ids: number[]) => {
@@ -978,6 +985,7 @@ export default function PlanlaegSyn() {
             })()}
             onUpdateScheduledTimes={handleUserScheduledTimes}
             onAutoScheduledTimes={handleAutoScheduledTimes}
+            manualTimeOverrides={manualTimeOverrides}
             getInspectorRoute={getInspectorRoute}
             isRouteLoading={isRouteLoading}
             selectedDate={selectedDate || ""}
