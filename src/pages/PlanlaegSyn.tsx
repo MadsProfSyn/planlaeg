@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DndContext,
@@ -18,9 +18,12 @@ import { InspectorsPanel } from "@/components/planlaeg-syn/InspectorsPanel";
 import { PlanlaegSynMapView } from "@/components/planlaeg-syn/PlanlaegSynMapView";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { useRouteOptimizer } from "@/hooks/useRouteOptimizer";
+import { useAuth } from "@/contexts/AuthContext";
+import { usePlanningDrafts } from "@/hooks/usePlanningDrafts";
+import { applyAutomaticPlanningTimes, hasPlanningTime, serializePlanningDrafts, successfulDraftIds } from "@/lib/planning-drafts";
 
 export interface Inspector {
   availability_id: string;
@@ -58,7 +61,14 @@ function DragPreview({ count }: { count: number }) {
 
 export default function PlanlaegSyn() {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const [selectedDate, setSelectedDate] = useState<string | undefined>();
+  const activeDateRef = useRef(selectedDate);
+  activeDateRef.current = selectedDate;
+  const drafts = usePlanningDrafts(selectedDate, user?.id);
+  const [loadedDraftDate, setLoadedDraftDate] = useState<string>();
+  const [savedDraftSignature, setSavedDraftSignature] = useState("[]");
+  const [isSavingPlan, setIsSavingPlan] = useState(false);
   const [selectedLandsdel, setSelectedLandsdel] = useState<string>("all");
   const [selectedAfdeling, setSelectedAfdeling] = useState<string>("all");
   const [activeTab, setActiveTab] = useState<"plan" | "map">("plan");
@@ -78,6 +88,39 @@ export default function PlanlaegSyn() {
   
   // Track which inspection IDs have been manually edited (to protect from VRP auto-overwrite)
   const [manualTimeOverrides, setManualTimeOverrides] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    setNewAssignments(new Map());
+    setScheduledTimes(new Map());
+    setManualTimeOverrides(new Set());
+    setLoadedDraftDate(undefined);
+    setSavedDraftSignature("[]");
+  }, [selectedDate, user?.id]);
+
+  useEffect(() => {
+    if (!selectedDate || drafts.data === undefined || loadedDraftDate === selectedDate) return;
+    const assignments = new Map<string, MondayItem[]>();
+    const times = new Map<number, { start: string; end: string }>();
+    const manualIds = new Set<number>();
+    drafts.data.forEach((draft) => {
+      const item = draft.monday_items_selected;
+      if (!item || item.wf_shift_id || ["sent_to_workfeed", "scheduled_in_monday"].includes(item.schedule_status || "")) return;
+      assignments.set(draft.inspector_id, [...(assignments.get(draft.inspector_id) || []), item as MondayItem]);
+      if (draft.start_time || draft.end_time) {
+        times.set(item.id, { start: draft.start_time?.slice(0, 5) || "", end: draft.end_time?.slice(0, 5) || "" });
+        manualIds.add(item.id);
+      }
+    });
+    setNewAssignments(assignments);
+    setScheduledTimes(times);
+    setManualTimeOverrides(manualIds);
+    setSavedDraftSignature(JSON.stringify(serializePlanningDrafts(assignments, times)));
+    setLoadedDraftDate(selectedDate);
+  }, [selectedDate, drafts.data, loadedDraftDate]);
+
+  useEffect(() => {
+    if (drafts.error) toast.error("Kladder kunne ikke indlæses", { description: drafts.error.message });
+  }, [drafts.error]);
 
   // Sending state
   const [isSending, setIsSending] = useState(false);
@@ -108,20 +151,7 @@ export default function PlanlaegSyn() {
   // Handler for auto-applied times (from VRP) - skips items that have been manually edited
   // forceIds: IDs that should bypass the manualTimeOverrides guard (e.g. after reorder clear)
   const handleAutoScheduledTimes = useCallback((newTimes: Map<number, { start: string; end: string }>, forceIds?: number[]) => {
-    const forceSet = forceIds ? new Set(forceIds) : null;
-    setScheduledTimes((prev) => {
-      const next = new Map(prev);
-      newTimes.forEach((value, key) => {
-        // Apply if forced or not manually overridden
-        if (forceSet?.has(key) || !manualTimeOverrides.has(key)) {
-          console.log(`🕐 autoSchedule applying id=${key} start=${value.start} end=${value.end} forced=${!!forceSet?.has(key)}`);
-          next.set(key, value);
-        } else {
-          console.log(`🚫 autoSchedule BLOCKED id=${key} by manualTimeOverrides`);
-        }
-      });
-      return next;
-    });
+    setScheduledTimes((prev) => applyAutomaticPlanningTimes(prev, newTimes, manualTimeOverrides, forceIds));
   }, [manualTimeOverrides]);
 
   // Handler for clearing manual overrides (used by reset order)
@@ -340,7 +370,22 @@ export default function PlanlaegSyn() {
   });
 
   const inspections = inspectionsData?.data || [];
-  const inspectors: Inspector[] = inspectorsData?.data || [];
+  const inspectors: Inspector[] = useMemo(() => {
+    const available: Inspector[] = inspectorsData?.data || [];
+    const merged = new Map(available.map(inspector => [inspector.inspector_uuid, inspector]));
+    // A saved assignment must remain editable even if availability has changed.
+    (drafts.data || []).forEach(draft => {
+      const inspector = draft.inspectors;
+      if (!inspector || merged.has(inspector.id) || !newAssignments.get(inspector.id)?.length) return;
+      merged.set(inspector.id, {
+        availability_id: `draft-${inspector.id}`, inspector_uuid: inspector.id,
+        navn: inspector.full_name, afdeling: "", synstyper: [], adresse: inspector.address || "",
+        dato: selectedDate || "", start_tid: null, slut_tid: null,
+        tidspunkt_label: "Gemt kladde", notes: "Gemt kladde – ikke i den valgte tilgængelighed",
+      });
+    });
+    return Array.from(merged.values());
+  }, [inspectorsData, drafts.data, newAssignments, selectedDate]);
   const inspectorCoords: Map<string, { lat: number; lng: number }> =
     (inspectorsData as any)?.coords || new Map();
 
@@ -429,15 +474,52 @@ export default function PlanlaegSyn() {
   const hasSelectedInspections = selectedInspectionIds.length > 0;
 
   // Check all NEW assigned inspections have scheduled times
-  const allNewAssignmentsHaveTimes = useMemo(() => {
-    if (totalNewAssignments === 0) return false;
-    for (const [_, items] of newAssignments) {
-      for (const item of items) {
-        if (!scheduledTimes.has(item.id)) return false;
-      }
-    }
-    return true;
-  }, [newAssignments, scheduledTimes, totalNewAssignments]);
+  const missingTimeAssignments = useMemo(() => Array.from(newAssignments).flatMap(([inspectorId, items]) =>
+    items.filter(item => !hasPlanningTime(scheduledTimes.get(item.id))).map(item => ({
+      id: item.id,
+      label: `${item.adresse || `ID ${item.id}`} – ${inspectors.find(inspector => inspector.inspector_uuid === inspectorId)?.navn || "Ukendt konsulent"}`,
+    })),
+  ), [newAssignments, scheduledTimes, inspectors]);
+
+  const draftSignature = useMemo(() => {
+    const assignments = new Map(newAssignments);
+    pendingSentAssignments.forEach((items, id) => assignments.set(id, [...(assignments.get(id) || []), ...items]));
+    const times = new Map(scheduledTimes);
+    pendingScheduledTimes.forEach((time, id) => times.set(id, time));
+    return JSON.stringify(serializePlanningDrafts(assignments, times));
+  }, [newAssignments, scheduledTimes, pendingSentAssignments, pendingScheduledTimes]);
+  const hasUnsavedChanges = loadedDraftDate === selectedDate && draftSignature !== savedDraftSignature;
+  const hasPendingSend = pendingSentAssignments.size > 0;
+  const draftsReady = !!selectedDate && loadedDraftDate === selectedDate;
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedChanges]);
+
+  const handleDateChange = (date: string | undefined) => {
+    if (date === selectedDate) return;
+    if (isSavingPlan || hasPendingSend) { toast.info("Vent, til planen er gemt eller sendt"); return; }
+    if (hasUnsavedChanges && !window.confirm("Planen har ugemte ændringer. Skift dato uden at gemme?")) return;
+    setSelectedDate(date);
+  };
+
+  const handleSavePlan = async () => {
+    if (!selectedDate || !draftsReady || isSavingPlan || hasPendingSend) return;
+    const date = selectedDate;
+    const snapshot = serializePlanningDrafts(newAssignments, scheduledTimes);
+    setIsSavingPlan(true);
+    try {
+      await drafts.save(date, snapshot);
+      if (activeDateRef.current === date) setSavedDraftSignature(JSON.stringify(snapshot));
+      void queryClient.invalidateQueries({ queryKey: ["planning-drafts", date] });
+      toast.success("Plan gemt");
+    } catch (error) {
+      toast.error("Planen kunne ikke gemmes", { description: error instanceof Error ? error.message : String(error) });
+    } finally { setIsSavingPlan(false); }
+  };
 
   // Count for drag preview (selected items or 1 if dragging without selection)
   const dragCount = useMemo(() => {
@@ -458,6 +540,7 @@ export default function PlanlaegSyn() {
   };
 
   const assignInspectionsToInspector = (inspectorId: string, inspectionIdsToAssign: number[]) => {
+    if (!draftsReady) { toast.info("Vælg en dato, og vent på at kladden indlæses"); return; }
     const inspectionsToAssign = inspections.filter((insp) => inspectionIdsToAssign.includes(insp.id));
 
     if (inspectionsToAssign.length === 0) return;
@@ -636,17 +719,11 @@ export default function PlanlaegSyn() {
   // Handle sending to WorkFeed - ONLY send NEW assignments (optimistic UI)
   const handleSendToWorkfeed = () => {
     // Validate all NEW assignments have times
-    const missingTimes: string[] = [];
-    newAssignments.forEach((items) => {
-      items.forEach((item) => {
-        if (!scheduledTimes.has(item.id)) {
-          missingTimes.push(item.adresse || `ID ${item.id}`);
-        }
+    if (missingTimeAssignments.length > 0) {
+      toast.error(`${missingTimeAssignments.length} syn mangler tidspunkt`, {
+        description: missingTimeAssignments.map(item => item.label).join("; "),
+        duration: 15000,
       });
-    });
-
-    if (missingTimes.length > 0) {
-      toast.error("Alle nye inspektioner skal have et tidspunkt");
       return;
     }
 
@@ -673,7 +750,8 @@ export default function PlanlaegSyn() {
 
     newAssignments.forEach((items, inspectorId) => {
       items.forEach((item) => {
-        const times = scheduledTimes.get(item.id)!;
+        const times = scheduledTimes.get(item.id);
+        if (!times) return;
         payload.assignments.push({
           monday_item_id: item.id,
           inspector_id: inspectorId,
@@ -717,6 +795,22 @@ export default function PlanlaegSyn() {
         const sent = data?.sent || 0;
         const skipped = data?.skipped || 0;
         const failed = data?.failed || 0;
+
+        // Draft cleanup is separate from the unchanged WorkFeed send flow.
+        const completedIds = successfulDraftIds(data?.results);
+        try {
+          await drafts.removeSent(sendDate, completedIds);
+          if (activeDateRef.current === sendDate) {
+            setSavedDraftSignature(prev => JSON.stringify(
+              JSON.parse(prev).filter((row: { monday_item_id: number }) => !completedIds.includes(row.monday_item_id)),
+            ));
+          }
+          void queryClient.invalidateQueries({ queryKey: ["planning-drafts", sendDate] });
+        } catch (draftError) {
+          toast.error("Afsendelsen er behandlet, men kladden kunne ikke ryddes", {
+            description: draftError instanceof Error ? draftError.message : String(draftError),
+          });
+        }
 
         if (sent > 0) {
           toast.success(
@@ -782,7 +876,7 @@ export default function PlanlaegSyn() {
       <div className="flex items-center justify-between gap-4 flex-wrap flex-shrink-0">
         <PlanlaegSynFiltersBar
           selectedDate={selectedDate}
-          onDateChange={setSelectedDate}
+          onDateChange={handleDateChange}
           selectedLandsdel={selectedLandsdel}
           onLandsdelChange={setSelectedLandsdel}
           selectedAfdeling={selectedAfdeling}
@@ -791,7 +885,7 @@ export default function PlanlaegSyn() {
           afdelinger={afdelinger}
         />
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "plan" | "map")}>
             <TabsList>
               <TabsTrigger value="plan">Planlægning</TabsTrigger>
@@ -812,9 +906,16 @@ export default function PlanlaegSyn() {
               <span className="ml-2 hidden sm:inline">Sync data</span>
             </Button>
 
-            {totalNewAssignments > 0 && (
-              <Button size="sm" onClick={handleSendToWorkfeed} disabled={isSending || !allNewAssignmentsHaveTimes}>
-                {isSending ? (
+            <Button variant="outline" size="sm" onClick={handleSavePlan} disabled={isSavingPlan || hasPendingSend || !draftsReady}>
+              {isSavingPlan ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+              {isSavingPlan ? "Gemmer…" : "Gem plan"}
+            </Button>
+            {hasUnsavedChanges && <span className="text-xs text-muted-foreground">Ikke gemt</span>}
+            {drafts.isFetching && !draftsReady && <span className="text-xs text-muted-foreground">Indlæser kladde…</span>}
+            {drafts.isError && !draftsReady && <Button variant="outline" size="sm" onClick={() => drafts.refetch()}>Prøv kladden igen</Button>}
+            {(totalNewAssignments > 0 || hasPendingSend) && (
+              <Button size="sm" onClick={handleSendToWorkfeed} disabled={isSending || hasPendingSend}>
+                {isSending || hasPendingSend ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     Sender...
@@ -824,6 +925,7 @@ export default function PlanlaegSyn() {
                 )}
               </Button>
             )}
+            {missingTimeAssignments.length > 0 && <span className="text-xs text-destructive" role="status">{missingTimeAssignments.length} syn mangler tidspunkt</span>}
             </>
           )}
         </div>

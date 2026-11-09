@@ -33,6 +33,7 @@ import { InlineTimeEditor } from "./InlineTimeEditor";
 import type { Inspector } from "@/pages/PlanlaegSyn";
 import type { MondayItem } from "@/lib/supabase";
 import type { InspectorRoute } from "@/types/route-optimizer";
+import { hasPlanningTime } from "@/lib/planning-drafts";
 
 interface InspectorsPanelProps {
   inspectors: Inspector[];
@@ -133,6 +134,7 @@ function SortableStopRow({
   };
 
   const abbr = getTypeAbbreviation(item.synstype);
+  const isMissingTime = !isExisting && !hasPlanningTime(scheduledTime);
 
   const handleInlineTimeChange = (inspectionId: number, times: { start: string; end: string }) => {
     const newTimes = new Map<number, { start: string; end: string }>();
@@ -146,7 +148,7 @@ function SortableStopRow({
       style={style}
       className={cn(
         "flex items-center gap-2 text-xs rounded px-2 py-1.5 min-w-0",
-        isExisting ? "bg-muted/30" : "bg-primary/5 border border-primary/20"
+        isExisting ? "bg-muted/30" : isMissingTime ? "bg-destructive/5 border border-destructive" : "bg-primary/5 border border-primary/20"
       )}
     >
       {/* Drag handle for non-existing items */}
@@ -206,6 +208,7 @@ function SortableStopRow({
 
       {/* Compact badges */}
       <div className="flex items-center gap-1 flex-shrink-0">
+        {isMissingTime && <Badge variant="outline" className="text-[10px] px-1 py-0 text-destructive border-destructive">Mangler tid</Badge>}
         <span className="text-muted-foreground text-[10px]">
           {item.antal_vaerelser ?? "?"}v
         </span>
