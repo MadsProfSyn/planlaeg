@@ -718,6 +718,8 @@ export default function PlanlaegSyn() {
 
   // Handle sending to WorkFeed - ONLY send NEW assignments (optimistic UI)
   const handleSendToWorkfeed = () => {
+    if (isSavingPlan) { toast.info("Vent, til planen er gemt"); return; }
+    if (hasPendingSend) return;
     // Validate all NEW assignments have times
     if (missingTimeAssignments.length > 0) {
       toast.error(`${missingTimeAssignments.length} syn mangler tidspunkt`, {
