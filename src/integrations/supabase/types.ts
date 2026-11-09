@@ -894,6 +894,64 @@ export type Database = {
           },
         ]
       }
+      planning_drafts: {
+        Row: {
+          created_at: string
+          created_by: string
+          date: string
+          end_time: string | null
+          id: string
+          inspector_id: string
+          monday_item_id: number
+          start_time: string | null
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string
+          date: string
+          end_time?: string | null
+          id?: string
+          inspector_id: string
+          monday_item_id: number
+          start_time?: string | null
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          date?: string
+          end_time?: string | null
+          id?: string
+          inspector_id?: string
+          monday_item_id?: number
+          start_time?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "planning_drafts_inspector_id_fkey"
+            columns: ["inspector_id"]
+            isOneToOne: false
+            referencedRelation: "inspector_warnings"
+            referencedColumns: ["inspector_id"]
+          },
+          {
+            foreignKeyName: "planning_drafts_inspector_id_fkey"
+            columns: ["inspector_id"]
+            isOneToOne: false
+            referencedRelation: "inspectors"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "planning_drafts_monday_item_id_fkey"
+            columns: ["monday_item_id"]
+            isOneToOne: true
+            referencedRelation: "monday_items_selected"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           created_at: string | null
@@ -1700,6 +1758,10 @@ export type Database = {
       replace_shifts_window: {
         Args: { p_from: string; p_rows: Json; p_to: string }
         Returns: number
+      }
+      save_planning_drafts: {
+        Args: { p_assignments: Json; p_date: string }
+        Returns: undefined
       }
       save_vrp_solution: {
         Args: {
