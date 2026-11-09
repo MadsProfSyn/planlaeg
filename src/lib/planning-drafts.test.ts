@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strictEqual, deepStrictEqual } from "node:assert";
-import { applyAutomaticPlanningTimes, hasPlanningTime, serializePlanningDrafts, successfulDraftIds } from "./planning-drafts";
+import { orderPlanningItems, applyAutomaticPlanningTimes, hasPlanningTime, serializePlanningDrafts, successfulDraftIds } from "./planning-drafts";
 import type { MondayItem } from "./supabase";
 
 const item = { id: 42 } as MondayItem;
@@ -32,14 +32,13 @@ describe("Planlægningskladder", () => {
     deepStrictEqual(successfulDraftIds([{ monday_item_id: 42, status: "success" }, { monday_item_id: 43, status: "failed" }, { monday_item_id: 44, status: "skipped" }]), [42, 44]);
   });
 });
-import { orderPlanningItems } from "./planning-drafts";
 describe("orderPlanningItems", () => {
   const times = new Map([[1, { start: "13:00", end: "14:00" }], [2, { start: "09:00", end: "10:00" }]]);
   const seq = (id: number) => ({ 1: 1, 2: 2, 3: 4, 4: 3 } as Record<number, number>)[id];
   it("sorts timed items by start time, untimed last by sequence", () => {
-    expect(orderPlanningItems([1, 2, 3, 4], times, seq)).toEqual([2, 1, 4, 3]);
+    deepStrictEqual(orderPlanningItems([1, 2, 3, 4], times, seq), [2, 1, 4, 3]);
   });
   it("manual drag order takes precedence", () => {
-    expect(orderPlanningItems([1, 2, 3], times, seq, [3, 1, 2])).toEqual([3, 1, 2]);
+    deepStrictEqual(orderPlanningItems([1, 2, 3], times, seq, [3, 1, 2]), [3, 1, 2]);
   });
 });

@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef } from "react";
+import { orderPlanningItems } from "@/lib/planning-drafts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -736,6 +737,7 @@ export function InspectorsPanel({
   isRouteLoading,
   selectedDate,
   onClearManualOverrides,
+  manualTimeOverrides,
   existingAssignmentsMap,
   inspectorShiftDetails,
 }: InspectorsPanelProps) {
