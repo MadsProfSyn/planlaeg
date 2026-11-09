@@ -51,6 +51,7 @@ interface InspectorsPanelProps {
   isRouteLoading?: boolean;
   selectedDate: string;
   onClearManualOverrides?: (ids: number[]) => void;
+  manualTimeOverrides?: Set<number>;
   existingAssignmentsMap: Map<string, MondayItem[]>;
   inspectorShiftDetails: Map<string, { type: string; start_time: string; end_time: string; duration_minutes: number; address?: string; lat?: number; lng?: number }[]>;
 }
@@ -266,6 +267,7 @@ interface DroppableInspectorProps {
   isRouteLoading?: boolean;
   selectedDate: string;
   onClearManualOverrides?: (ids: number[]) => void;
+  manualTimeOverrides?: Set<number>;
   existingAssignmentsMap: Map<string, MondayItem[]>;
   inspectorShiftDetails: Map<string, { type: string; start_time: string; end_time: string; duration_minutes: number; address?: string; lat?: number; lng?: number }[]>;
 }
@@ -285,6 +287,7 @@ function DroppableInspector({
   isRouteLoading,
   selectedDate,
   onClearManualOverrides,
+  manualTimeOverrides,
   existingAssignmentsMap,
   inspectorShiftDetails,
 }: DroppableInspectorProps) {
@@ -292,11 +295,15 @@ function DroppableInspector({
   const [manualOrder, setManualOrder] = useState<number[] | null>(null);
   const [isReorderLoading, setIsReorderLoading] = useState(false);
   const [fixedOrderStops, setFixedOrderStops] = useState<import("@/types/route-optimizer").RouteStop[] | null>(null);
+  const [fixedOrderTotals, setFixedOrderTotals] = useState<{ km: number; minutes: number } | null>(null);
+  const lastManualPreviewKey = useRef<string | null>(null);
 
   // Reset manual order and fixed stops whenever Railway returns fresh route data
   useEffect(() => {
     setManualOrder(null);
     setFixedOrderStops(null);
+    setFixedOrderTotals(null);
+    lastManualPreviewKey.current = null;
   }, [routeData]);
 
   const { setNodeRef, isOver } = useDroppable({
@@ -339,20 +346,11 @@ function DroppableInspector({
 
   // Sort items: use manualOrder if set, otherwise use routeData sequence
   const sortedItems = useMemo(() => {
-    if (manualOrder) {
-      return [...assignedItems].sort((a, b) => {
-        const idxA = manualOrder.indexOf(a.id);
-        const idxB = manualOrder.indexOf(b.id);
-        return (idxA === -1 ? 999 : idxA) - (idxB === -1 ? 999 : idxB);
-      });
-    }
-    return [...assignedItems].sort((a, b) => {
-      if (!routeData) return 0;
-      const seqA = routeData.stops.find((s) => s.monday_item_id === a.id)?.sequence ?? 999;
-      const seqB = routeData.stops.find((s) => s.monday_item_id === b.id)?.sequence ?? 999;
-      return seqA - seqB;
-    });
-  }, [assignedItems, manualOrder, routeData]);
+    const byId = new Map(assignedItems.map((i) => [i.id, i]));
+    const seq = (id: number) => routeData?.stops.find((s) => s.monday_item_id === id)?.sequence ?? 999;
+    return orderPlanningItems(assignedItems.map((i) => i.id), scheduledTimes, seq, manualOrder)
+      .map((id) => byId.get(id)!);
+  }, [assignedItems, manualOrder, routeData, scheduledTimes]);
 
   const sortableIds = useMemo(
     () => sortedItems.filter((item) => !existingItemIds.has(item.id)).map((item) => `stop-${item.id}`),
@@ -361,7 +359,7 @@ function DroppableInspector({
 
   // Call Railway /preview-routes for this inspector with a specific order
   const callRailwayReorder = useCallback(
-    async (orderedIds: number[], fixedOrder: boolean) => {
+    async (orderedIds: number[], fixedOrder: boolean, applyTimes = true) => {
       const inspectorId = inspector.inspector_uuid;
       const existingItems = existingAssignmentsMap.get(inspectorId) || [];
       const shiftDetails = inspectorShiftDetails.get(inspectorId) || [];
@@ -414,6 +412,9 @@ function DroppableInspector({
         if (route && route.stops.length > 0) {
           // Store the fresh fixed_order stops for the Rediger modal
           setFixedOrderStops(route.stops);
+          setFixedOrderTotals({ km: route.total_km, minutes: route.total_travel_minutes });
+          // Manual/draft times are authoritative: only use km/min, never overwrite times
+          if (!applyTimes) return;
 
           const freshTimes = new Map<number, { start: string; end: string }>();
           const itemIds: number[] = [];
@@ -473,6 +474,19 @@ function DroppableInspector({
     },
     [sortedItems, existingItemIds, callRailwayReorder, onClearManualOverrides]
   );
+
+  // When every new stop has a manual/draft time, preview the route in that time order
+  const newItemIds = useMemo(() => assignedItems.filter((i) => !existingItemIds.has(i.id)).map((i) => i.id), [assignedItems, existingItemIds]);
+  useEffect(() => {
+    if (manualOrder || newItemIds.length === 0 || !manualTimeOverrides) return;
+    const allManual = newItemIds.every((id) => manualTimeOverrides.has(id) && scheduledTimes.get(id)?.start?.trim());
+    if (!allManual) return;
+    const ordered = sortedItems.filter((i) => !existingItemIds.has(i.id)).map((i) => i.id);
+    const key = `${selectedDate}|${ordered.map((id) => `${id}@${scheduledTimes.get(id)?.start}`).join(",")}`;
+    if (lastManualPreviewKey.current === key) return;
+    lastManualPreviewKey.current = key;
+    callRailwayReorder(ordered, true, false);
+  }, [manualOrder, newItemIds, manualTimeOverrides, scheduledTimes, sortedItems, existingItemIds, selectedDate, callRailwayReorder]);
 
   const handleResetOrder = useCallback(() => {
     setManualOrder(null);
@@ -587,9 +601,9 @@ function DroppableInspector({
               {routeData && assignedItems.length > 0 && (
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted/50 px-2 py-1 rounded">
                   <Route className="h-3 w-3" />
-                  <span>{routeData.total_km.toFixed(1)} km</span>
+                  <span>{(fixedOrderTotals?.km ?? routeData.total_km).toFixed(1)} km</span>
                   <span className="text-muted-foreground/60">•</span>
-                  <span>{routeData.total_travel_minutes} min</span>
+                  <span>{fixedOrderTotals?.minutes ?? routeData.total_travel_minutes} min</span>
                 </div>
               )}
               {(isRouteLoading || isReorderLoading) && assignedItems.length > 0 && (
@@ -807,6 +821,7 @@ export function InspectorsPanel({
                     isRouteLoading={isRouteLoading}
                     selectedDate={selectedDate}
                     onClearManualOverrides={onClearManualOverrides}
+                    manualTimeOverrides={manualTimeOverrides}
                     existingAssignmentsMap={existingAssignmentsMap}
                     inspectorShiftDetails={inspectorShiftDetails}
                   />

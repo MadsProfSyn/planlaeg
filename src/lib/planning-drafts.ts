@@ -46,3 +46,26 @@ export function successfulDraftIds(results: unknown): number[] {
     typeof result.monday_item_id === "number" ? [result.monday_item_id] : [],
   );
 }
+/**
+ * Orders stop ids for display: manual drag order wins; otherwise items with a
+ * start time come first ascending, then untimed items by optimizer sequence.
+ */
+export function orderPlanningItems(
+  ids: number[],
+  times: Map<number, PlanningTime>,
+  sequence: (id: number) => number,
+  manualOrder?: number[] | null,
+): number[] {
+  if (manualOrder) {
+    const idx = (id: number) => { const i = manualOrder.indexOf(id); return i === -1 ? 999 : i; };
+    return [...ids].sort((a, b) => idx(a) - idx(b));
+  }
+  const start = (id: number) => times.get(id)?.start?.trim().slice(0, 5) || "";
+  return [...ids].sort((a, b) => {
+    const sa = start(a), sb = start(b);
+    if (sa && sb && sa !== sb) return sa < sb ? -1 : 1;
+    if (sa && !sb) return -1;
+    if (!sa && sb) return 1;
+    return sequence(a) - sequence(b);
+  });
+}
