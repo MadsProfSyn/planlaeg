@@ -8,6 +8,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 // Forventede fejl returneres med status 200 og { error }, så teksten kan vises direkte i appen.
 // Kan mailen ikke sendes (fx fejl i mailopsætningen), laves linket i stedet og returneres som
 // { success: true, email_failed: true, invite_link }, så administratoren selv kan sende det til brugeren.
+// 2026-11-27: 60-sekunders-spærren pr. bruger giver nu en besked i stedet for et nyt link (et nyt link gjorde linket i den sendte mail ugyldigt).
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -33,8 +34,24 @@ function safeRedirect(value: unknown): string | undefined {
   }
 }
 
-const EMAIL_FAILED_TEXT =
-  'Mailen kunne ikke sendes (mailopsætningen i Supabase fejler). Send linket herunder til brugeren selv – det kan kun bruges én gang.';
+// Spærren pr. bruger ("For security purposes, you can only request this after 42 seconds").
+// deno-lint-ignore no-explicit-any
+function perUserCooldown(err: any): number | null {
+  const m = /after (\d+) seconds?/i.exec(err?.message ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+function recentlySentText(email: string, seconds: number) {
+  return `Der er allerede sendt en mail til ${email} for under et minut siden. Bed brugeren tjekke indbakken (og spam). Vil du sende igen, så vent ${seconds} sekunder.`;
+}
+
+// deno-lint-ignore no-explicit-any
+function emailFailedText(err: any) {
+  const reason = err?.code === 'over_email_send_rate_limit' || err?.status === 429
+    ? 'grænsen for, hvor mange mails Supabase må sende pr. time, er nået'
+    : 'mailopsætningen i Supabase fejler';
+  return `Mailen kunne ikke sendes (${reason}). Send linket herunder til brugeren selv – det kan kun bruges én gang.`;
+}
 
 // Inviterede brugere skal have rollen 'user' for at få adgang til data.
 // Databasen giver den automatisk ved invitation – dette er en ekstra sikring.
@@ -127,6 +144,9 @@ Deno.serve(async (req) => {
         });
         if (!inviteError) return json({ success: true, kind: 'invite', email: target.email });
 
+        const wait = perUserCooldown(inviteError);
+        if (wait !== null) return json({ error: recentlySentText(target.email, wait) });
+
         const { data: link, error: linkError } = await admin.auth.admin.generateLink({
           type: 'invite',
           email: target.email,
@@ -139,7 +159,7 @@ Deno.serve(async (req) => {
           email: target.email,
           email_failed: true,
           invite_link: link.properties.action_link,
-          message: EMAIL_FAILED_TEXT,
+          message: emailFailedText(inviteError),
         });
       }
 
@@ -148,6 +168,9 @@ Deno.serve(async (req) => {
       if (updateError) return json({ error: updateError.message });
       const { error: recoveryError } = await admin.auth.resetPasswordForEmail(target.email, { redirectTo });
       if (!recoveryError) return json({ success: true, kind: 'recovery', email: target.email });
+
+      const wait = perUserCooldown(recoveryError);
+      if (wait !== null) return json({ error: recentlySentText(target.email, wait) });
 
       const { data: link, error: linkError } = await admin.auth.admin.generateLink({
         type: 'recovery',
@@ -161,7 +184,7 @@ Deno.serve(async (req) => {
         email: target.email,
         email_failed: true,
         invite_link: link.properties.action_link,
-        message: EMAIL_FAILED_TEXT,
+        message: emailFailedText(recoveryError),
       });
     }
 
@@ -187,6 +210,9 @@ Deno.serve(async (req) => {
         });
       }
 
+      const wait = perUserCooldown(inviteError);
+      if (wait !== null) return json({ error: recentlySentText(email, wait) });
+
       // Mailen kunne ikke sendes → lav linket uden mail, så administratoren selv kan sende det
       const { data: link, error: linkError } = await admin.auth.admin.generateLink({
         type: 'invite',
@@ -202,7 +228,7 @@ Deno.serve(async (req) => {
         user: { id: link.user?.id, email: link.user?.email },
         email_failed: true,
         invite_link: link.properties.action_link,
-        message: EMAIL_FAILED_TEXT,
+        message: emailFailedText(inviteError),
       });
     }
 
